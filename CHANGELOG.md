@@ -19,10 +19,12 @@ minor: they turn silent misbehavior, or an old compiler's error, into something 
   precise type is what lets a result go straight into a `Blob` or `crypto.subtle` under
   TypeScript 5.9+'s DOM types, which refuse a plain `Uint8Array`. CI type-checks a consumer
   with TypeScript 5.7.
-- **`encrypt` and `decrypt` refuse bytes**: a typed array, `ArrayBuffer`, `Blob` or `File` gets
+- **`encrypt` and `decrypt` refuse bytes**: a typed array, `DataView`, `ArrayBuffer`,
+  `SharedArrayBuffer`, `Blob` or `File` gets
   `Invalid data: expected a string (use encryptBytes/decryptBytes for bytes).` `encrypt` used to
   turn them into text and lose them (`"255,216,255,224"`, `"[object Blob]"`), and `decrypt`
-  blamed 1.x. Other non-string values behave as in 2.0.
+  blamed 1.x. Other non-string values are still converted to text, as in 2.0; one that can't
+  be now raises its own error (see Changed).
 
 ### Added
 
@@ -34,8 +36,9 @@ minor: they turn silent misbehavior, or an old compiler's error, into something 
   else. Any `Uint8Array` is accepted: a Node `Buffer`, a view into a larger buffer (only its
   bytes are encrypted), one from another realm such as jsdom's, and views of shared or
   resizable buffers, which are copied because Web Crypto refuses them. Anything else gets
-  `Invalid data: expected a Uint8Array.`, and a buffer detached before or during the call
-  gets `Invalid data: its buffer is detached.`; the key is still checked first.
+  `Invalid data: expected a Uint8Array.`, and a buffer detached before the call gets
+  `Invalid data: its buffer is detached.`, as does one `encryptBytes` sees detached during the
+  call (`decryptBytes` then fails with the generic error). The key is still checked first.
 - **Strings and bytes are one format.** A string ciphertext is exactly base64 of a byte
   ciphertext, whose plaintext is the string's UTF-8 bytes. `decryptBytes` reads what `encrypt`
   wrote (2.0's output included) once it's base64-decoded, and the reverse, so stored values
@@ -53,12 +56,12 @@ minor: they turn silent misbehavior, or an old compiler's error, into something 
 ### Changed
 
 - **The engine's own errors pass through steps that can't leak anything.** A string too long
-  for the engine raises a `RangeError`, and a plaintext that can't become a string (a `Symbol`)
-  a `TypeError`, where 2.0 gave the generic failure. Only work before any cryptography, on
+  for the engine raises a `RangeError`, a plaintext that can't become a string (a `Symbol`) a
+  `TypeError`, and one whose `toString` throws that error, where 2.0 gave the generic failure. Only work before any cryptography, on
   public input, or after authentication sits outside the generic wrapping, so these errors
   depend on nothing secret.
 
-Size: `dist/index.js` 1676 B gzipped (2.0.1: 1238 B).
+Size: `dist/index.js` 1715 B gzipped (2.0.1: 1238 B).
 
 ## [2.0.1]
 

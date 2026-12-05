@@ -73,9 +73,10 @@ const key = await generateKey()
 
 Encrypts a plaintext string. A fresh random IV is generated for each call and embedded in the output.
 Throws `Invalid key: …` if the key isn't base64 that decodes to exactly 32 bytes, and (2.1+)
-`Invalid data: expected a string …` if it's given bytes (a typed array, `ArrayBuffer` or `Blob`),
-which it would otherwise turn into text. For strings of hundreds of megabytes use
-`encryptBytes`: past the engine's string limit, `encrypt` rejects with a `RangeError`.
+`Invalid data: expected a string …` if it's given bytes (a typed array, `DataView`,
+`ArrayBuffer`, `SharedArrayBuffer`, `Blob` or `File`), which it would otherwise turn into text.
+For strings of hundreds of megabytes use `encryptBytes`: past the engine's string limit,
+`encrypt` rejects with a `RangeError` (2.1+; 2.0 could abort Node instead).
 
 ```typescript
 const encrypted = await encrypt('secret message', key)
@@ -120,7 +121,8 @@ the call.
 Decrypts bytes returned by `encryptBytes`, and returns the original bytes in a buffer of
 exactly their size. It throws what `decrypt` does, plus `Invalid data: …` as `encryptBytes`
 does; the key is checked first, then the argument, then the header. As with `encryptBytes`,
-don't modify or transfer `data` until the promise settles.
+don't modify or transfer `data` until the promise settles: a buffer detached before the call
+gets `Invalid data: …`, one detached during it the generic error.
 
 ### Strings and bytes are one format
 

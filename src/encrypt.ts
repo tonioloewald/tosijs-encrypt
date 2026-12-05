@@ -79,6 +79,20 @@ const typedArrayName = Object.getOwnPropertyDescriptor(
 const tagOf = (value: unknown) => Object.prototype.toString.call(value)
 
 /**
+ * Whether a buffer is detached. ArrayBuffer.prototype.detached is recent (Safari 17.4,
+ * Chrome 114, Firefox 122), but constructing a view over a detached buffer has thrown a
+ * TypeError since ES2015, on every engine.
+ */
+function isDetached(buffer: ArrayBufferLike): boolean {
+  try {
+    new Uint8Array(buffer, 0, 0)
+    return false
+  } catch {
+    return true
+  }
+}
+
+/**
  * Converts a Base64 string to bytes.
  * @param base64String The Base64 encoded string.
  * @returns The decoded bytes.
@@ -144,8 +158,8 @@ function byteData(data: Uint8Array): Uint8Array<ArrayBuffer> {
     throw new Error('Invalid data: expected a Uint8Array.')
   }
   const buffer = data.buffer
-  // A detached view reads as empty: refuse it rather than encrypt nothing.
-  if ((buffer as ArrayBuffer).detached) throw new Error(DETACHED_DATA)
+  // A detached view reads as empty (byteLength 0): refuse it rather than encrypt nothing.
+  if (data.byteLength === 0 && isDetached(buffer)) throw new Error(DETACHED_DATA)
   // Web Crypto refuses views of a SharedArrayBuffer (WebAssembly threads) or a resizable
   // ArrayBuffer, so copy those. `new Uint8Array(view)` always copies into a fresh, plain,
   // fixed-length buffer; `slice()` doesn't on a Buffer, where it shares memory.
