@@ -1,13 +1,35 @@
 import { test, expect, describe, spyOn } from 'bun:test'
-import { generateKey, encrypt, decrypt, type EncryptionKey } from './encrypt'
+import { runInNewContext } from 'node:vm'
+import {
+  generateKey,
+  encrypt,
+  decrypt,
+  encryptBytes,
+  decryptBytes,
+  type EncryptionKey,
+} from './encrypt'
 
 // Wrong key, tampering and truncation must be indistinguishable (no error oracle).
 const DECRYPT_FAILED = 'Failed to decrypt the message. Check the key.'
 const UNSUPPORTED =
   "Unsupported format: no tosijs-encrypt header (data written by 1.x has none and can't be read)."
 
+const INVALID_DATA = 'Invalid data: expected a Uint8Array.'
+
 const toBytes = (base64: string) => Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
-const toBase64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes))
+const toBase64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64')
+const utf8 = (text: string) => new TextEncoder().encode(text)
+
+/** n random bytes (getRandomValues fills at most 65536 per call). */
+const randomBytes = (n: number) => {
+  const bytes = new Uint8Array(n)
+  for (let i = 0; i < n; i += 65536) crypto.getRandomValues(bytes.subarray(i, i + 65536))
+  return bytes
+}
+
+/** True when the array is the whole of its buffer: storing it stores nothing else. */
+const ownsBuffer = (bytes: Uint8Array) =>
+  bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
 
 describe('generateKey', () => {
   test('generates a valid key object', async () => {
@@ -237,6 +259,178 @@ describe('round-trip', () => {
   })
 })
 
+describe('bytes', () => {
+  test('round-trips bytes, with no base64 in between', async () => {
+    const key = await generateKey()
+    const data = randomBytes(1_000_000)
+    const encrypted = await encryptBytes(data, key)
+
+    expect(encrypted).toBeInstanceOf(Uint8Array)
+    expect(encrypted.length).toBe(data.length + 33)
+    expect(await decryptBytes(encrypted, key)).toEqual(data)
+  })
+
+  test('output is header (TJSE, version 1) + 12-byte IV + ciphertext + 16-byte tag', async () => {
+    const key = await generateKey()
+    const encrypted = await encryptBytes(Uint8Array.of(1, 2, 3, 4), key)
+
+    expect([...encrypted.subarray(0, 5)]).toEqual([0x54, 0x4a, 0x53, 0x45, 1])
+    expect(encrypted.length).toBe(5 + 12 + 4 + 16)
+  })
+
+  test('round-trips empty bytes', async () => {
+    const key = await generateKey()
+    const encrypted = await encryptBytes(new Uint8Array(0), key)
+
+    expect(encrypted.length).toBe(33)
+    expect(await decryptBytes(encrypted, key)).toEqual(new Uint8Array(0))
+  })
+
+  test('same bytes produce different ciphertext each time (unique IV)', async () => {
+    const key = await generateKey()
+    const data = utf8('same bytes')
+
+    expect(await encryptBytes(data, key)).not.toEqual(await encryptBytes(data, key))
+  })
+
+  test('both results own exactly-sized buffers (IndexedDB stores the whole buffer)', async () => {
+    const key = await generateKey()
+    const encrypted = await encryptBytes(randomBytes(100), key)
+    const decrypted = await decryptBytes(encrypted, key)
+
+    expect(ownsBuffer(encrypted)).toBe(true)
+    expect(ownsBuffer(decrypted)).toBe(true)
+  })
+
+  test('encrypts only a view\'s bytes, and decrypts a ciphertext held in a view', async () => {
+    const key = await generateKey()
+    const page = randomBytes(64)
+    const view = page.subarray(10, 30)
+    const encrypted = await encryptBytes(view, key)
+
+    expect(await decryptBytes(encrypted, key)).toEqual(view)
+
+    const packed = new Uint8Array(7 + encrypted.length + 9)
+    packed.set(encrypted, 7)
+    const held = packed.subarray(7, 7 + encrypted.length)
+    expect(await decryptBytes(held, key)).toEqual(view)
+  })
+
+  test('accepts a Node Buffer, a Uint8Array from another realm, and shared or resizable buffers', async () => {
+    const key = await generateKey()
+    const shared = new Uint8Array(new SharedArrayBuffer(6))
+    shared.set([1, 2, 3, 4, 5, 6])
+    const resizable = new Uint8Array(new ArrayBuffer(4, { maxByteLength: 64 }))
+    resizable.set([9, 8, 7, 6])
+    const foreign = runInNewContext('new Uint8Array([4, 5, 6])') as Uint8Array
+    expect(foreign instanceof Uint8Array).toBe(false) // the case `instanceof` would refuse
+
+    for (const data of [Buffer.from('a Buffer'), foreign, shared, resizable]) {
+      const encrypted = await encryptBytes(data, key)
+      expect(await decryptBytes(encrypted, key)).toEqual(new Uint8Array(data))
+
+      const sharedCiphertext = new Uint8Array(new SharedArrayBuffer(encrypted.length))
+      sharedCiphertext.set(encrypted)
+      expect(await decryptBytes(sharedCiphertext, key)).toEqual(new Uint8Array(data))
+    }
+  })
+
+  test('refuses anything but a Uint8Array, with a distinct error', async () => {
+    const key = await generateKey()
+    const ciphertext = await encryptBytes(utf8('x'), key)
+    const bad = [
+      'a string',
+      ciphertext.buffer, // an ArrayBuffer: wrap it in a Uint8Array
+      [...ciphertext],
+      new DataView(ciphertext.buffer),
+      new Uint8ClampedArray(ciphertext),
+      new Int8Array(ciphertext),
+      null,
+      undefined,
+    ]
+    for (const data of bad) {
+      await expect(encryptBytes(data as unknown as Uint8Array, key)).rejects.toThrow(INVALID_DATA)
+      await expect(decryptBytes(data as unknown as Uint8Array, key)).rejects.toThrow(INVALID_DATA)
+    }
+  })
+
+  test('checks the key before the data, and the data before the header', async () => {
+    await expect(encryptBytes('x' as unknown as Uint8Array, { key: 'AAAA' })).rejects.toThrow(
+      'Invalid key: expected 32 bytes (AES-256), got 3.'
+    )
+    await expect(decryptBytes('x' as unknown as Uint8Array, { key: 'AAAA' })).rejects.toThrow(
+      'Invalid key: expected 32 bytes (AES-256), got 3.'
+    )
+    await expect(encryptBytes(utf8('x'), { key: 'not base64!' })).rejects.toThrow(
+      'Invalid key: not valid base64.'
+    )
+  })
+
+  test('decryptBytes refuses 1.x data, other versions and header-less input', async () => {
+    const key = { key: 'vAXoO4PkK3oruhCCSpK1ZZBG8lX/1N1bY7v0Oy78umM=' }
+    const v0 = toBytes(
+      'uA++JLWe7jYga2RUe5Ljdq1Xyr68rgOVTLMyizqIuPIPNRwFlyeIys5O+QNkD5+gEwcy4kGrHZSksBnOEBdolFuLsQ3lQquWJePS'
+    )
+    await expect(decryptBytes(v0, key)).rejects.toThrow(UNSUPPORTED)
+    await expect(decryptBytes(new Uint8Array(0), key)).rejects.toThrow(UNSUPPORTED)
+    await expect(decryptBytes(utf8('TJSE'), key)).rejects.toThrow(UNSUPPORTED)
+
+    const v2 = await encryptBytes(utf8('x'), key)
+    v2[4] = 2
+    await expect(decryptBytes(v2, key)).rejects.toThrow(
+      'Unsupported format: version 2 (this tosijs-encrypt reads version 1).'
+    )
+  })
+
+  test('fails the same way for a wrong key, tampering and truncation', async () => {
+    const key = await generateKey()
+    const encrypted = await encryptBytes(randomBytes(64), key)
+    const flip = (at: number) => {
+      const copy = encrypted.slice()
+      copy[at]! ^= 1
+      return copy
+    }
+
+    await expect(decryptBytes(encrypted, await generateKey())).rejects.toThrow(DECRYPT_FAILED)
+    await expect(decryptBytes(flip(5), key)).rejects.toThrow(DECRYPT_FAILED) // IV
+    await expect(decryptBytes(flip(40), key)).rejects.toThrow(DECRYPT_FAILED) // body
+    await expect(decryptBytes(flip(encrypted.length - 1), key)).rejects.toThrow(DECRYPT_FAILED) // tag
+    await expect(decryptBytes(encrypted.subarray(0, -1), key)).rejects.toThrow(DECRYPT_FAILED)
+    await expect(decryptBytes(encrypted.subarray(0, 17), key)).rejects.toThrow(DECRYPT_FAILED)
+  })
+})
+
+describe('strings and bytes share one format', () => {
+  // A string ciphertext is exactly base64 of a byte ciphertext, whose plaintext is the
+  // string's UTF-8 bytes. Stored values can change encoding without being re-encrypted.
+  const text = 'one format — héllo 🌍'
+
+  test('decryptBytes reads what encrypt wrote, once base64-decoded', async () => {
+    const key = await generateKey()
+    const ciphertext = await encrypt(text, key)
+
+    expect(await decryptBytes(toBytes(ciphertext), key)).toEqual(utf8(text))
+  })
+
+  test('decrypt reads what encryptBytes wrote, once base64-encoded', async () => {
+    const key = await generateKey()
+    const ciphertext = await encryptBytes(utf8(text), key)
+
+    expect(await decrypt(toBase64(ciphertext), key)).toBe(text)
+  })
+
+  test('decryptBytes reads the ciphertext written by 2.0.0', async () => {
+    const key = { key: 'vAXoO4PkK3oruhCCSpK1ZZBG8lX/1N1bY7v0Oy78umM=' }
+    const ciphertext = toBytes(
+      'VEpTRQGbhqX4iKQFBfbLjdz/5DwGT9oY/hzFg6hWm3CTLXzI9QOYMDqsIpwYJxltPgdMg+I5u+hEzLD+vHma6ELhI/w11tQknrbBa7hfiDQ='
+    )
+
+    expect(await decryptBytes(ciphertext, key)).toEqual(
+      utf8('written by tosijs-encrypt 2.0.0 — héllo 🌍')
+    )
+  })
+})
+
 describe('key validation', () => {
   // AES-GCM's importKey accepts 16/24/32-byte keys; anything but 32 would silently be
   // AES-128/192, breaking the AES-256 promise (about 64-bit against Grover for AES-128).
@@ -366,8 +560,9 @@ describe('errors', () => {
     expect(errors.length).toBeGreaterThan(0)
     expect(errors.sort()).toEqual(
       [
-        // key shape (public)
+        // argument shape (public)
         'Invalid key: expected { key: s',
+        'Invalid data: expected a Uint8',
         'Invalid key: not valid base64.',
         'Invalid key: expected ${KEY_BY',
         // header (public)
@@ -386,7 +581,13 @@ describe('errors', () => {
 describe('module', () => {
   test('exports exactly the documented API', async () => {
     const mod = await import('../index.js')
-    expect(Object.keys(mod).sort()).toEqual(['decrypt', 'encrypt', 'generateKey'])
+    expect(Object.keys(mod).sort()).toEqual([
+      'decrypt',
+      'decryptBytes',
+      'encrypt',
+      'encryptBytes',
+      'generateKey',
+    ])
   })
 
   test('importing it has no side effects (no crypto calls, no console output)', async () => {
@@ -418,18 +619,25 @@ describe('package', () => {
     }
   })
 
-  test('the README usage example runs as written', async () => {
+  test('the README usage examples run as written', async () => {
     const readme = await Bun.file(new URL('../README.md', import.meta.url)).text()
-    const usage = readme.split('## Usage')[1]?.match(/```typescript\n([\s\S]*?)```/)?.[1]
-    expect(usage).toBeTruthy()
+    const usage = readme.split('## Usage')[1]?.split('\n## ')[0] ?? ''
+    const [strings, bytes] = [...usage.matchAll(/```typescript\n([\s\S]*?)```/g)].map((m) =>
+      m[1]!.replace(/^import .*$/m, '')
+    )
+    expect(strings).toBeTruthy()
+    expect(bytes).toBeTruthy()
 
-    const body = usage!.replace(/^import .*$/m, '') +
-      '\nreturn { decrypted1, decrypted2 }'
     const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor
-    const run = new AsyncFunction('generateKey', 'encrypt', 'decrypt', body)
-    expect(await run(generateKey, encrypt, decrypt)).toEqual({
+    const api = ['generateKey', 'encrypt', 'decrypt', 'encryptBytes', 'decryptBytes']
+    const run = (body: string) =>
+      new AsyncFunction(...api, body)(generateKey, encrypt, decrypt, encryptBytes, decryptBytes)
+
+    expect(await run(strings + '\nreturn { decrypted1, decrypted2 }')).toEqual({
       decrypted1: 'first secret',
       decrypted2: 'second secret',
     })
+    const { photo, decrypted } = await run(bytes + '\nreturn { photo, decrypted }')
+    expect(decrypted).toEqual(photo)
   })
 })

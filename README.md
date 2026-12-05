@@ -1,6 +1,6 @@
 # tosijs-encrypt
 
-A simple, zero-dependency library for generating keys, encrypting, and decrypting strings using the Web Crypto API.
+A simple, zero-dependency library for generating keys, encrypting, and decrypting strings and bytes using the Web Crypto API.
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
@@ -11,13 +11,14 @@ A simple, zero-dependency library for generating keys, encrypting, and decryptin
 - **AES-256-GCM** encryption - Industry standard authenticated encryption
 - **Secure by default** - Fresh IV generated for each encryption (safe for multiple messages per key)
 - **Async/await** - Non-blocking cryptographic operations
-- **Simple API** - Just three functions: `generateKey`, `encrypt`, `decrypt`
+- **Simple API** - `generateKey`, then `encrypt`/`decrypt` for strings or `encryptBytes`/`decryptBytes` for bytes
 
 ## Requirements
 
 - Modern browser with [SubtleCrypto support](https://caniuse.com/?search=SubtleCrypto) (all major browsers)
 - **HTTPS context required** - The Web Crypto API is only available in secure contexts
 - Node.js 22+ or Bun (with built-in Web Crypto support)
+- TypeScript 5.7+ if you use the type definitions (the byte functions return `Uint8Array<ArrayBuffer>`)
 
 ## Installation
 
@@ -40,6 +41,21 @@ const encrypted2 = await encrypt('second secret', key)
 // Decrypt
 const decrypted1 = await decrypt(encrypted1, key)
 const decrypted2 = await decrypt(encrypted2, key)
+```
+
+Files, images and archives go through the byte functions, with no base64 in between
+(base64 makes a stored value a third larger):
+
+```typescript
+import { generateKey, encryptBytes, decryptBytes } from 'tosijs-encrypt'
+
+const key = await generateKey()
+
+// Any Uint8Array, e.g. new Uint8Array(await file.arrayBuffer())
+const photo = new Uint8Array([0xff, 0xd8, 0xff, 0xe0])
+
+const encrypted = await encryptBytes(photo, key) // a Uint8Array, 33 bytes longer: store it as is
+const decrypted = await decryptBytes(encrypted, key) // the original bytes
 ```
 
 ## API
@@ -80,6 +96,37 @@ Plaintext is UTF-8: an unpaired surrogate in the input string comes back as U+FF
 ```typescript
 const decrypted = await decrypt(encrypted, key)
 // Returns original plaintext
+```
+
+### `encryptBytes(data: Uint8Array, key: EncryptionKey): Promise<Uint8Array>`
+
+Encrypts bytes. The result is header + IV + ciphertext, 33 bytes longer than the input, in a
+buffer of exactly that size (so storing it, in IndexedDB say, stores nothing else). Any
+`Uint8Array` works, including a Node `Buffer` and a view into a larger buffer, of which only
+the view's bytes are encrypted. Wrap an `ArrayBuffer` first: `new Uint8Array(buffer)`.
+Don't modify `data` until the promise settles.
+
+Throws `Invalid key: …` as `encrypt` does, and `Invalid data: expected a Uint8Array.` for
+anything else (a string, an `ArrayBuffer`, a `DataView`, another kind of typed array).
+
+### `decryptBytes(data: Uint8Array, key: EncryptionKey): Promise<Uint8Array>`
+
+Decrypts bytes returned by `encryptBytes`, and returns the original bytes in a buffer of
+exactly their size. It throws what `decrypt` does, plus `Invalid data: …` as `encryptBytes`
+does; the key is checked first, then the argument, then the header. As with `encryptBytes`,
+don't modify `data` until the promise settles.
+
+### Strings and bytes are one format
+
+A string ciphertext is exactly the base64 of a byte ciphertext, whose plaintext is the
+string's UTF-8 bytes. So `decryptBytes` reads what `encrypt` wrote once it's base64-decoded,
+`decrypt` reads what `encryptBytes` wrote once it's base64-encoded, and a stored value can move
+between the two encodings without being re-encrypted:
+
+```typescript
+// Node and Bun; in browsers, Uint8Array.fromBase64 where it's available
+const asBytes = new Uint8Array(Buffer.from(stringCiphertext, 'base64'))
+const asString = Buffer.from(byteCiphertext).toString('base64')
 ```
 
 ### `EncryptionKey` Interface
@@ -133,19 +180,21 @@ See the [CHANGELOG](https://github.com/tonioloewald/tosijs-encrypt/blob/main/CHA
 ## Ciphertext format
 
 ```
-base64( "TJSE" ‖ version (1 byte) ‖ IV (12 bytes) ‖ AES-GCM ciphertext ‖ tag (16 bytes) )
+"TJSE" ‖ version (1 byte) ‖ IV (12 bytes) ‖ AES-GCM ciphertext ‖ tag (16 bytes)
 ```
+
+`encryptBytes` returns that; `encrypt` returns its base64, encrypting the string's UTF-8 bytes.
 
 The 5-byte header names the format, so a future algorithm or layout can be told apart from
 this one. It is authenticated as AES-GCM associated data, so it can't be stripped or changed
-without decryption failing. 2.0 writes and reads version 1. 1.x wrote `base64(IV ‖ ciphertext)`
-with no header (version 0).
+without decryption failing. 2.0 writes and reads version 1, as strings and, since 2.1, as bytes. 1.x wrote
+`base64(IV ‖ ciphertext)` with no header (version 0).
 
 ## Security
 
 - **AES-256-GCM** provides both confidentiality and authenticity (authenticated encryption)
 - **AES-256 only** - keys must decode to exactly 32 bytes; 16- and 24-byte keys (AES-128/192) are rejected rather than silently accepted
-- **Unique IV per message** - Each `encrypt()` call generates a fresh random 12-byte IV, making it safe to encrypt many messages with the same key: up to about 2^32 per key (NIST SP 800-38D §8.3); rotate keys well before that
+- **Unique IV per message** - Each `encrypt()` or `encryptBytes()` call generates a fresh random 12-byte IV, making it safe to encrypt many messages with the same key: up to about 2^32 per key (NIST SP 800-38D §8.3); rotate keys well before that
 - **IV is not secret** - It's stored in the ciphertext and extracted automatically during decryption
 - **Versioned, authenticated header** - The format version is covered by the GCM tag
 - **Store keys securely** - Never expose keys in client-side code or version control

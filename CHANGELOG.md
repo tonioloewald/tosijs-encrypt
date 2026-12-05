@@ -6,11 +6,34 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`encryptBytes(data, key)` and `decryptBytes(data, key)`: `Uint8Array` in, `Uint8Array`
+  out, with no base64** (board #4826, asked for by textreceipts and tosijs-platform). For
+  files, images and archives: through base64 a 15 MB PDF stores as 20 MB and passes through
+  strings three times. The result is 33 bytes longer than the input, in a buffer of exactly
+  that size, so storing it (in IndexedDB, say) stores nothing else. Any `Uint8Array` is
+  accepted: a Node `Buffer`, a view into a larger buffer (only its bytes are encrypted), one
+  from another realm such as jsdom's, and views of shared or resizable buffers, which are
+  copied because Web Crypto refuses them. Anything else gets the new
+  `Invalid data: expected a Uint8Array.`; the key is still checked first.
+- **Strings and bytes are one format.** A string ciphertext is exactly base64 of a byte
+  ciphertext, whose plaintext is the string's UTF-8 bytes. `decryptBytes` reads what `encrypt`
+  wrote (2.0.0's output included) once it's base64-decoded, and the reverse, so stored values
+  can change encoding without being re-encrypted, and there's one format to version. The
+  string functions are now built on the byte ones, and tests cross the two in both directions.
+
 ### Changed
 
 - **Licence: Apache-2.0 from this version; earlier versions remain MIT** (1.0.0, 1.1.0 and
   2.0.0). Documentation and other content are CC0 1.0 (`LICENSE-CONTENT`, now in the package).
   Apache-2.0 adds an explicit patent grant; the code is otherwise as permissive as before.
+- **The type definitions need TypeScript 5.7+** (or `skipLibCheck`): the byte functions
+  return `Uint8Array<ArrayBuffer>`, so the result goes straight into a `Blob` or
+  `crypto.subtle` under TypeScript 5.9's DOM types. A plain `Uint8Array` return wouldn't.
+- `encrypt` and `decrypt` on a string too large for the JavaScript engine now pass on the
+  engine's own error (a `RangeError`) instead of the generic failure, which for `decrypt`
+  blamed the key.
 
 ## [2.0.0]
 
