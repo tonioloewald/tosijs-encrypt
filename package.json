@@ -39,7 +39,7 @@
   },
   "homepage": "https://github.com/tonioloewald/tosijs-encrypt#readme",
   "devDependencies": {
-    "@types/bun": "latest",
+    "@types/bun": "^1.4.5",
     "typescript": "^7"
   },
   "scripts": {
