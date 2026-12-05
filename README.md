@@ -18,7 +18,7 @@ A simple, zero-dependency library for generating keys, encrypting, and decryptin
 - Modern browser with [SubtleCrypto support](https://caniuse.com/?search=SubtleCrypto) (all major browsers)
 - **HTTPS context required** - The Web Crypto API is only available in secure contexts
 - Node.js 22+ or Bun (with built-in Web Crypto support)
-- TypeScript 5.7+ if you use the type definitions (the byte functions return `Uint8Array<ArrayBuffer>`)
+- TypeScript 5.7+ if you use the type definitions (since 2.1: the byte functions return `Uint8Array<ArrayBuffer>`; older versions report `TS2315`, unless `skipLibCheck` is on)
 
 ## Installation
 
@@ -43,8 +43,8 @@ const decrypted1 = await decrypt(encrypted1, key)
 const decrypted2 = await decrypt(encrypted2, key)
 ```
 
-Files, images and archives go through the byte functions, with no base64 in between
-(base64 makes a stored value a third larger):
+Files, images and archives go through the byte functions (2.1+), with no base64 in between
+(each base64 pass makes a stored value a third larger):
 
 ```typescript
 import { generateKey, encryptBytes, decryptBytes } from 'tosijs-encrypt'
@@ -72,7 +72,10 @@ const key = await generateKey()
 ### `encrypt(plaintext: string, key: EncryptionKey): Promise<string>`
 
 Encrypts a plaintext string. A fresh random IV is generated for each call and embedded in the output.
-Throws `Invalid key: …` if the key isn't base64 that decodes to exactly 32 bytes.
+Throws `Invalid key: …` if the key isn't base64 that decodes to exactly 32 bytes, and (2.1+)
+`Invalid data: expected a string …` if it's given bytes (a typed array, `ArrayBuffer` or `Blob`),
+which it would otherwise turn into text. For strings of hundreds of megabytes use
+`encryptBytes`: past the engine's string limit, `encrypt` rejects with a `RangeError`.
 
 ```typescript
 const encrypted = await encrypt('secret message', key)
@@ -85,6 +88,7 @@ Decrypts a ciphertext returned by `encrypt`. It throws:
 
 - `Invalid key: …` for a malformed key. The key is checked first, so this wins even when
   the ciphertext is also unreadable.
+- `Invalid data: expected a string …` (2.1+) when it's given bytes: use `decryptBytes`.
 - `Unsupported format: …` when the input has no tosijs-encrypt header (including all data
   written by 1.x) or names a format version this release doesn't read (see Upgrading).
 - A generic error if the ciphertext's IV or body was tampered with or truncated, or it was
@@ -98,23 +102,25 @@ const decrypted = await decrypt(encrypted, key)
 // Returns original plaintext
 ```
 
-### `encryptBytes(data: Uint8Array, key: EncryptionKey): Promise<Uint8Array>`
+### `encryptBytes(data: Uint8Array, key: EncryptionKey): Promise<Uint8Array<ArrayBuffer>>` (2.1+)
 
 Encrypts bytes. The result is header + IV + ciphertext, 33 bytes longer than the input, in a
 buffer of exactly that size (so storing it, in IndexedDB say, stores nothing else). Any
 `Uint8Array` works, including a Node `Buffer` and a view into a larger buffer, of which only
 the view's bytes are encrypted. Wrap an `ArrayBuffer` first: `new Uint8Array(buffer)`.
-Don't modify `data` until the promise settles.
+Don't modify or transfer `data` until the promise settles: it is read after the key import.
 
-Throws `Invalid key: …` as `encrypt` does, and `Invalid data: expected a Uint8Array.` for
-anything else (a string, an `ArrayBuffer`, a `DataView`, another kind of typed array).
+Throws `Invalid key: …` as `encrypt` does, `Invalid data: expected a Uint8Array.` for anything
+else (a string, an `ArrayBuffer`, a `DataView`, another kind of typed array), and
+`Invalid data: its buffer is detached.` if `data`'s buffer was transferred before or during
+the call.
 
-### `decryptBytes(data: Uint8Array, key: EncryptionKey): Promise<Uint8Array>`
+### `decryptBytes(data: Uint8Array, key: EncryptionKey): Promise<Uint8Array<ArrayBuffer>>` (2.1+)
 
 Decrypts bytes returned by `encryptBytes`, and returns the original bytes in a buffer of
 exactly their size. It throws what `decrypt` does, plus `Invalid data: …` as `encryptBytes`
 does; the key is checked first, then the argument, then the header. As with `encryptBytes`,
-don't modify `data` until the promise settles.
+don't modify or transfer `data` until the promise settles.
 
 ### Strings and bytes are one format
 
@@ -124,9 +130,13 @@ string's UTF-8 bytes. So `decryptBytes` reads what `encrypt` wrote once it's bas
 between the two encodings without being re-encrypted:
 
 ```typescript
-// Node and Bun; in browsers, Uint8Array.fromBase64 where it's available
+// Node and Bun
 const asBytes = new Uint8Array(Buffer.from(stringCiphertext, 'base64'))
 const asString = Buffer.from(byteCiphertext).toString('base64')
+
+// Browsers that have them (Baseline 2025)
+const asBytes2 = Uint8Array.fromBase64(stringCiphertext)
+const asString2 = byteCiphertext.toBase64()
 ```
 
 ### `EncryptionKey` Interface

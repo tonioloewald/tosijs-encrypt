@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/**']
   pull_request:
-    branches: [main]
+    branches: [main, 'release/**']
 
 permissions:
   contents: read
@@ -36,6 +36,10 @@ jobs:
       # dist/*.d.ts as a moduleResolution "nodenext" consumer sees them (GitHub #1)
       - name: Type check as a nodenext consumer
         run: bun run typecheck:consumer
+
+      # The oldest TypeScript the published types support: Uint8Array<ArrayBuffer> needs 5.7
+      - name: Type check as a TypeScript 5.7 consumer
+        run: bunx --package typescript@5.7.3 tsc -p test/nodenext/tsconfig.json
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

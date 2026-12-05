@@ -6,34 +6,69 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.1.0]
+
+Adds a byte API. Two changes are breaking toward correctness, which practices allow in a
+minor: they turn silent misbehavior, or an old compiler's error, into something you can see.
+
+### Breaking
+
+- **The type definitions need TypeScript 5.7+, or `skipLibCheck`.** The byte functions return
+  `Uint8Array<ArrayBuffer>`. TypeScript 5.6 and older report `TS2315: Type 'Uint8Array' is not
+  generic` on the package's types, even in code that uses only the string functions. That
+  precise type is what lets a result go straight into a `Blob` or `crypto.subtle` under
+  TypeScript 5.9+'s DOM types, which refuse a plain `Uint8Array`. CI type-checks a consumer
+  with TypeScript 5.7.
+- **`encrypt` and `decrypt` refuse bytes**: a typed array, `ArrayBuffer`, `Blob` or `File` gets
+  `Invalid data: expected a string (use encryptBytes/decryptBytes for bytes).` `encrypt` used to
+  turn them into text and lose them (`"255,216,255,224"`, `"[object Blob]"`), and `decrypt`
+  blamed 1.x. Other non-string values behave as in 2.0.
+
 ### Added
 
 - **`encryptBytes(data, key)` and `decryptBytes(data, key)`: `Uint8Array` in, `Uint8Array`
   out, with no base64** (board #4826, asked for by textreceipts and tosijs-platform). For
-  files, images and archives: through base64 a 15 MB PDF stores as 20 MB and passes through
-  strings three times. The result is 33 bytes longer than the input, in a buffer of exactly
-  that size, so storing it (in IndexedDB, say) stores nothing else. Any `Uint8Array` is
-  accepted: a Node `Buffer`, a view into a larger buffer (only its bytes are encrypted), one
-  from another realm such as jsdom's, and views of shared or resizable buffers, which are
-  copied because Web Crypto refuses them. Anything else gets the new
-  `Invalid data: expected a Uint8Array.`; the key is still checked first.
+  files, images and archives: putting a 15 MB PDF through the string API means base64 twice,
+  about 27 MB stored, and three passes through strings. The result is 33 bytes longer than the
+  input, in a buffer of exactly that size, so storing it (in IndexedDB, say) stores nothing
+  else. Any `Uint8Array` is accepted: a Node `Buffer`, a view into a larger buffer (only its
+  bytes are encrypted), one from another realm such as jsdom's, and views of shared or
+  resizable buffers, which are copied because Web Crypto refuses them. Anything else gets
+  `Invalid data: expected a Uint8Array.`, and a buffer detached before or during the call
+  gets `Invalid data: its buffer is detached.`; the key is still checked first.
 - **Strings and bytes are one format.** A string ciphertext is exactly base64 of a byte
   ciphertext, whose plaintext is the string's UTF-8 bytes. `decryptBytes` reads what `encrypt`
-  wrote (2.0.0's output included) once it's base64-decoded, and the reverse, so stored values
+  wrote (2.0's output included) once it's base64-decoded, and the reverse, so stored values
   can change encoding without being re-encrypted, and there's one format to version. The
-  string functions are now built on the byte ones, and tests cross the two in both directions.
+  string functions are built on the byte ones, and tests cross the two in both directions.
+
+### Fixed
+
+- **A string of more than about 400 MB no longer aborts Node.** Since 2.0.0, `encrypt` on one
+  crashed the process inside Node's `btoa` (`FATAL ERROR: v8::ToLocalChecked Empty
+  MaybeLocal`), with nothing to catch. Base64 is now encoded in chunks, so the oversized result
+  raises a catchable `RangeError` instead, at no cost in speed. Use `encryptBytes` for payloads
+  that large.
+
+### Changed
+
+- **The engine's own errors pass through steps that can't leak anything.** A string too long
+  for the engine raises a `RangeError`, and a plaintext that can't become a string (a `Symbol`)
+  a `TypeError`, where 2.0 gave the generic failure. Only work before any cryptography, on
+  public input, or after authentication sits outside the generic wrapping, so these errors
+  depend on nothing secret.
+
+Size: `dist/index.js` 1676 B gzipped (2.0.1: 1238 B).
+
+## [2.0.1]
+
+The code is unchanged from 2.0.0.
 
 ### Changed
 
 - **Licence: Apache-2.0 from this version; earlier versions remain MIT** (1.0.0, 1.1.0 and
   2.0.0). Documentation and other content are CC0 1.0 (`LICENSE-CONTENT`, now in the package).
   Apache-2.0 adds an explicit patent grant; the code is otherwise as permissive as before.
-- **The type definitions need TypeScript 5.7+** (or `skipLibCheck`): the byte functions
-  return `Uint8Array<ArrayBuffer>`, so the result goes straight into a `Blob` or
-  `crypto.subtle` under TypeScript 5.9's DOM types. A plain `Uint8Array` return wouldn't.
-- `encrypt` and `decrypt` on a string too large for the JavaScript engine now pass on the
-  engine's own error (a `RangeError`) instead of the generic failure, which for `decrypt`
-  blamed the key.
 
 ## [2.0.0]
 
@@ -85,24 +120,8 @@ closed set of distinguishable errors. Size: `dist/index.js` 1238 B gzipped (1.1.
 
 ## [1.1.1]
 
-Branch `release/1.x`. Tagged; publishing waits on a maintenance dist-tag in the shared
-workflow (practices #4833), so that `latest` stays on 2.x.
-
-A maintenance release on the 1.x line, for consumers not ready for 2.0's format change.
-
-### Fixed
-
-- **Types resolve under `moduleResolution: "node16"` / `"nodenext"`** (GitHub #1).
-  `dist/index.d.ts` re-exported `./src/encrypt` without a file extension, so those consumers
-  got `TS2305: Module '"tosijs-encrypt"' has no exported member …` for every export. The
-  re-export now names `./src/encrypt.js` and `exports` lists `types` first. Same fix as 2.0.0.
-
-### Changed
-
-- **Licence: Apache-2.0 from this version; earlier versions remain MIT** (1.0.0, 1.1.0 and
-  2.0.0). Documentation and other content are CC0 1.0 (`LICENSE-CONTENT`, now in the package).
-
-The ciphertext format, key handling and runtime code are unchanged from 1.1.0.
+Tagged on branch `release/1.x`, never published to npm. The owner chose to ship the licence
+change as 2.0.1 rather than maintain 1.x. The nodenext types fix it carried is in 2.0.0.
 
 ## [1.1.0]
 
@@ -144,7 +163,9 @@ Size: `dist/index.js` 942 B gzipped (1.0.0: 940 B).
 - Initial release: `generateKey`, `encrypt`, `decrypt` with AES-256-GCM and a fresh 12-byte IV
   per message.
 
-[Unreleased]: https://github.com/tonioloewald/tosijs-encrypt/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/tonioloewald/tosijs-encrypt/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/tonioloewald/tosijs-encrypt/compare/v2.0.1...v2.1.0
+[2.0.1]: https://github.com/tonioloewald/tosijs-encrypt/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/tonioloewald/tosijs-encrypt/compare/v1.1.0...v2.0.0
 [1.1.1]: https://github.com/tonioloewald/tosijs-encrypt/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/tonioloewald/tosijs-encrypt/compare/v1.0.0...v1.1.0
