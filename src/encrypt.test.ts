@@ -15,6 +15,9 @@ const UNSUPPORTED =
   "Unsupported format: no tosijs-encrypt header (data written by 1.x has none and can't be read)."
 
 const INVALID_DATA = 'Invalid data: expected a Uint8Array.'
+const INVALID_TEXT = 'Invalid data: expected a string (use encryptBytes/decryptBytes for bytes).'
+const DETACHED = 'Invalid data: its buffer is detached.'
+const FIXED_KEY = { key: 'vAXoO4PkK3oruhCCSpK1ZZBG8lX/1N1bY7v0Oy78umM=' }
 
 const toBytes = (base64: string) => Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
 const toBase64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64')
@@ -316,23 +319,74 @@ describe('bytes', () => {
     expect(await decryptBytes(held, key)).toEqual(view)
   })
 
-  test('accepts a Node Buffer, a Uint8Array from another realm, and shared or resizable buffers', async () => {
+  test('accepts any Uint8Array over any kind of buffer', async () => {
     const key = await generateKey()
-    const shared = new Uint8Array(new SharedArrayBuffer(6))
-    shared.set([1, 2, 3, 4, 5, 6])
-    const resizable = new Uint8Array(new ArrayBuffer(4, { maxByteLength: 64 }))
-    resizable.set([9, 8, 7, 6])
-    const foreign = runInNewContext('new Uint8Array([4, 5, 6])') as Uint8Array
-    expect(foreign instanceof Uint8Array).toBe(false) // the case `instanceof` would refuse
-
-    for (const data of [Buffer.from('a Buffer'), foreign, shared, resizable]) {
-      const encrypted = await encryptBytes(data, key)
-      expect(await decryptBytes(encrypted, key)).toEqual(new Uint8Array(data))
-
-      const sharedCiphertext = new Uint8Array(new SharedArrayBuffer(encrypted.length))
-      sharedCiphertext.set(encrypted)
-      expect(await decryptBytes(sharedCiphertext, key)).toEqual(new Uint8Array(data))
+    const content = Uint8Array.of(1, 2, 3, 4, 5, 6)
+    const buffers: Record<string, (n: number) => ArrayBufferLike> = {
+      plain: (n) => new ArrayBuffer(n),
+      shared: (n) => new SharedArrayBuffer(n),
+      resizable: (n) => new ArrayBuffer(n, { maxByteLength: n * 2 }),
+      'growable shared': (n) => new SharedArrayBuffer(n, { maxByteLength: n * 2 }),
     }
+    const views: Record<string, (buffer: ArrayBufferLike) => Uint8Array> = {
+      Uint8Array: (buffer) => new Uint8Array(buffer),
+      Buffer: (buffer) => Buffer.from(buffer), // shares the buffer's memory; slice() would too
+      'another realm': (buffer) => runInNewContext('new Uint8Array(buffer)', { buffer }),
+    }
+    expect(views['another realm']!(new ArrayBuffer(1)) instanceof Uint8Array).toBe(false)
+
+    for (const [bufferKind, makeBuffer] of Object.entries(buffers)) {
+      for (const [viewKind, makeView] of Object.entries(views)) {
+        const label = `${viewKind} over a ${bufferKind} buffer`
+        const data = makeView(makeBuffer(content.length))
+        data.set(content)
+        const encrypted = await encryptBytes(data, key)
+        expect(await decryptBytes(encrypted, key), label).toEqual(content)
+
+        const held = makeView(makeBuffer(encrypted.length))
+        held.set(encrypted)
+        expect(await decryptBytes(held, key), label).toEqual(content)
+      }
+    }
+  })
+
+  test('refuses a detached buffer, whether detached before the call or during it', async () => {
+    const key = await generateKey()
+    const before = Uint8Array.of(1, 2, 3)
+    before.buffer.transfer()
+    await expect(encryptBytes(before, key)).rejects.toThrow(DETACHED)
+    await expect(decryptBytes(before, key)).rejects.toThrow(DETACHED)
+
+    // detached after the synchronous checks, before Web Crypto reads it (it would read empty)
+    const during = randomBytes(64)
+    const encrypting = encryptBytes(during, key)
+    during.buffer.transfer()
+    await expect(encrypting).rejects.toThrow(DETACHED)
+
+    const ciphertext = await encryptBytes(randomBytes(64), key)
+    const decrypting = decryptBytes(ciphertext, key)
+    ciphertext.buffer.transfer()
+    await expect(decrypting).rejects.toThrow(DECRYPT_FAILED)
+  })
+
+  test('authenticates the header it checked, even if the caller changes it mid-call', async () => {
+    // A ciphertext authenticated under a (hypothetical) version 2 header, presented as
+    // version 1, then switched to 2 after the header check but before Web Crypto runs.
+    const v2Header = Uint8Array.of(0x54, 0x4a, 0x53, 0x45, 2)
+    const iv = crypto.getRandomValues(new Uint8Array(12))
+    const aes = await crypto.subtle.importKey('raw', toBytes(FIXED_KEY.key), 'AES-GCM', false, [
+      'encrypt',
+    ])
+    const body = await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv, additionalData: v2Header },
+      aes,
+      utf8('version 2 plaintext')
+    )
+    const presented = Uint8Array.of(0x54, 0x4a, 0x53, 0x45, 1, ...iv, ...new Uint8Array(body))
+
+    const decrypting = decryptBytes(presented, FIXED_KEY)
+    presented[4] = 2
+    await expect(decrypting).rejects.toThrow(DECRYPT_FAILED)
   })
 
   test('refuses anything but a Uint8Array, with a distinct error', async () => {
@@ -347,6 +401,12 @@ describe('bytes', () => {
       new Int8Array(ciphertext),
       null,
       undefined,
+      // spoofed: the check reads the typed array's internal name, not Symbol.toStringTag
+      Object.defineProperty(new DataView(new ArrayBuffer(8)), Symbol.toStringTag, {
+        value: 'Uint8Array',
+      }),
+      { [Symbol.toStringTag]: 'Uint8Array', length: 3, 0: 1, 1: 2, 2: 3 },
+      new Proxy(new Uint8Array(3), {}),
     ]
     for (const data of bad) {
       await expect(encryptBytes(data as unknown as Uint8Array, key)).rejects.toThrow(INVALID_DATA)
@@ -417,6 +477,25 @@ describe('strings and bytes share one format', () => {
     const ciphertext = await encryptBytes(utf8(text), key)
 
     expect(await decrypt(toBase64(ciphertext), key)).toBe(text)
+  })
+
+  test('the string functions refuse bytes rather than turn them into text', async () => {
+    const key = await generateKey()
+    const bytes = Uint8Array.of(255, 216, 255, 224)
+    // encrypt() would have stored "255,216,255,224", "[object ArrayBuffer]", "[object Blob]"…
+    for (const data of [
+      bytes,
+      Buffer.from(bytes),
+      bytes.buffer,
+      new DataView(bytes.buffer),
+      new Blob([bytes]),
+      new File([bytes], 'photo.jpg'),
+    ]) {
+      await expect(encrypt(data as unknown as string, key)).rejects.toThrow(INVALID_TEXT)
+    }
+    // …and decrypt() would have blamed 1.x
+    const byteCiphertext = await encryptBytes(bytes, key)
+    await expect(decrypt(byteCiphertext as unknown as string, key)).rejects.toThrow(INVALID_TEXT)
   })
 
   test('decryptBytes reads the ciphertext written by 2.0.0', async () => {
@@ -550,11 +629,19 @@ describe('format', () => {
 
 describe('errors', () => {
   // Only the generic catch-all messages may depend on the key or the plaintext. Every other
-  // error names public structure (key shape, header bytes), so it can't become an oracle.
+  // error names public structure (argument shape, header bytes), so it can't become an oracle.
   // Adding an error means adding it here, on purpose.
+  //
+  // Some steps sit outside the try blocks on purpose, so the engine's own errors (a
+  // RangeError for a string too long, a TypeError for a Symbol) pass through them:
+  // - before any crypto, on public input: key and argument checks, TextEncoder.encode,
+  //   base64 decoding, the header check, byteData's copy;
+  // - after authentication, on content the caller owns: TextDecoder.decode, base64 encoding.
+  // Anything that runs on unauthenticated content belongs inside a try.
   test('the set of distinguishable errors is closed', async () => {
     const source = await Bun.file(new URL('./encrypt.ts', import.meta.url)).text()
-    const errors = [...source.matchAll(/new Error\(\s*([^\n]*)/g)].map((m) =>
+    // any construction of an error: new Error(, Error(, new TypeError(, …
+    const errors = [...source.matchAll(/\b(?:new\s+)?\w*Error\(\s*([^\n]*)/g)].map((m) =>
       m[1]!.replace(/^[`'"]/, '').slice(0, 30)
     )
     expect(errors.length).toBeGreaterThan(0)
@@ -563,6 +650,9 @@ describe('errors', () => {
         // argument shape (public)
         'Invalid key: expected { key: s',
         'Invalid data: expected a Uint8',
+        'Invalid data: expected a strin',
+        'DETACHED_DATA)',
+        'DETACHED_DATA)',
         'Invalid key: not valid base64.',
         'Invalid key: expected ${KEY_BY',
         // header (public)

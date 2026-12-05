@@ -51,11 +51,32 @@ const FORMAT_VERSION = 1
 /** MAGIC ‖ FORMAT_VERSION: prefixed to every ciphertext and authenticated as associated data. */
 const HEADER = Uint8Array.of(...MAGIC, FORMAT_VERSION)
 
+/** AES-GCM authentication tag length in bytes: ciphertext is always plaintext + this. */
+const TAG_BYTES = 16
+
 const UNSUPPORTED_FORMAT =
   "Unsupported format: no tosijs-encrypt header (data written by 1.x has none and can't be read)."
 
-/** Bytes per String.fromCharCode call: large enough to be fast, small enough for any stack. */
-const BASE64_CHUNK = 0x8000
+const DETACHED_DATA = 'Invalid data: its buffer is detached.'
+
+/**
+ * Bytes per chunk when base64-encoding: large enough to be fast, small enough for
+ * String.fromCharCode's argument limit on any stack, and a multiple of 3, so each chunk
+ * encodes on its own with no padding and the chunks simply concatenate.
+ */
+const BASE64_CHUNK = 0x7ffe
+
+/**
+ * %TypedArray%.prototype[Symbol.toStringTag]'s getter: reads a typed array's internal name.
+ * Unlike `instanceof` it works across realms (jsdom, iframes, node:vm), and unlike
+ * Object.prototype.toString it can't be fooled by an own Symbol.toStringTag or a Proxy.
+ */
+const typedArrayName = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype),
+  Symbol.toStringTag
+)!.get!
+
+const tagOf = (value: unknown) => Object.prototype.toString.call(value)
 
 /**
  * Converts a Base64 string to bytes.
@@ -78,14 +99,17 @@ function base64ToBytes(base64String: string): Uint8Array<ArrayBuffer> {
  */
 function bytesToBase64(buffer: ArrayBuffer | Uint8Array): string {
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer)
-  // Chunked: one string append per byte is 13–16x slower on large payloads.
+  // Chunked: one string append per byte is 13–16x slower on large payloads. Each chunk is
+  // base64'd separately, so no binary string the size of the payload is ever built: past
+  // about 400 MB, Node's btoa aborts the process instead of throwing, while join() throws
+  // a catchable RangeError.
   const parts: string[] = []
   for (let i = 0; i < bytes.length; i += BASE64_CHUNK) {
     // apply, not spread: spreading a typed array iterates it, 4–5x slower
     const chunk = bytes.subarray(i, i + BASE64_CHUNK) as unknown as number[]
-    parts.push(String.fromCharCode.apply(null, chunk))
+    parts.push(btoa(String.fromCharCode.apply(null, chunk)))
   }
-  return btoa(parts.join(''))
+  return parts.join('')
 }
 
 /**
@@ -113,20 +137,39 @@ function keyBytes(encryptionKey: EncryptionKey): Uint8Array<ArrayBuffer> {
 
 /**
  * Checks a byte argument and returns bytes Web Crypto accepts.
- * The check doesn't use `instanceof`: under jsdom, or across iframes, a Uint8Array made by
- * another global fails it. Node's Buffer is a Uint8Array and passes.
+ * Any Uint8Array from any realm passes, including Node's Buffer (a Uint8Array subclass).
  */
 function byteData(data: Uint8Array): Uint8Array<ArrayBuffer> {
-  if (!ArrayBuffer.isView(data) || Object.prototype.toString.call(data) !== '[object Uint8Array]') {
+  if (typedArrayName.call(data) !== 'Uint8Array') {
     throw new Error('Invalid data: expected a Uint8Array.')
   }
   const buffer = data.buffer
+  // A detached view reads as empty: refuse it rather than encrypt nothing.
+  if ((buffer as ArrayBuffer).detached) throw new Error(DETACHED_DATA)
   // Web Crypto refuses views of a SharedArrayBuffer (WebAssembly threads) or a resizable
-  // ArrayBuffer. Copy those; slice() always allocates a plain, fixed-length buffer.
-  const plain =
-    Object.prototype.toString.call(buffer) === '[object ArrayBuffer]' &&
-    !(buffer as ArrayBuffer).resizable
-  return plain ? (data as Uint8Array<ArrayBuffer>) : data.slice()
+  // ArrayBuffer, so copy those. `new Uint8Array(view)` always copies into a fresh, plain,
+  // fixed-length buffer; `slice()` doesn't on a Buffer, where it shares memory.
+  const plain = tagOf(buffer) === '[object ArrayBuffer]' && !(buffer as ArrayBuffer).resizable
+  return plain ? (data as Uint8Array<ArrayBuffer>) : new Uint8Array(data)
+}
+
+/**
+ * Catches bytes passed to a string function. encrypt() would otherwise coerce them to text
+ * ("255,216,255", "[object Blob]") and lose them, and decrypt() would blame 1.x.
+ * Other values keep 2.0's behavior.
+ */
+function checkText(value: unknown): void {
+  if (typeof value === 'string') return
+  const tag = tagOf(value)
+  if (
+    ArrayBuffer.isView(value) ||
+    tag === '[object ArrayBuffer]' ||
+    tag === '[object SharedArrayBuffer]' ||
+    tag === '[object Blob]' ||
+    tag === '[object File]'
+  ) {
+    throw new Error('Invalid data: expected a string (use encryptBytes/decryptBytes for bytes).')
+  }
 }
 
 /**
@@ -194,23 +237,28 @@ async function seal(
   plaintext: Uint8Array<ArrayBuffer>,
   rawKey: Uint8Array<ArrayBuffer>
 ): Promise<Uint8Array<ArrayBuffer>> {
+  const length = plaintext.byteLength
+  const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES))
+  let ciphertext: ArrayBuffer
   try {
-    const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES))
     const key = await importKey(rawKey, 'encrypt')
-    const ciphertext = await crypto.subtle.encrypt(
+    ciphertext = await crypto.subtle.encrypt(
       { name: 'AES-GCM', iv, additionalData: HEADER },
       key,
       plaintext
     )
-
-    const combined = new Uint8Array(HEADER.length + IV_BYTES + ciphertext.byteLength)
-    combined.set(HEADER, 0)
-    combined.set(iv, HEADER.length)
-    combined.set(new Uint8Array(ciphertext), HEADER.length + IV_BYTES)
-    return combined
   } catch {
     throw new Error('Failed to encrypt the message.')
   }
+  // Web Crypto reads the plaintext only now, after the key import. A buffer detached in the
+  // meantime (transfer(), postMessage) reads as empty: refuse rather than seal nothing.
+  if (ciphertext.byteLength !== length + TAG_BYTES) throw new Error(DETACHED_DATA)
+
+  const combined = new Uint8Array(HEADER.length + IV_BYTES + ciphertext.byteLength)
+  combined.set(HEADER, 0)
+  combined.set(iv, HEADER.length)
+  combined.set(new Uint8Array(ciphertext), HEADER.length + IV_BYTES)
+  return combined
 }
 
 /**
@@ -222,13 +270,14 @@ async function open(
 ): Promise<ArrayBuffer> {
   checkHeader(combined)
   try {
-    const header = combined.subarray(0, HEADER.length)
     const iv = combined.subarray(HEADER.length, HEADER.length + IV_BYTES)
     const ciphertext = combined.subarray(HEADER.length + IV_BYTES)
 
     const key = await importKey(rawKey, 'decrypt')
     return await crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv, additionalData: header },
+      // HEADER, not the caller's bytes: checkHeader proved they're equal, and the caller's
+      // memory could change during the await, swapping in another version's header.
+      { name: 'AES-GCM', iv, additionalData: HEADER },
       key,
       ciphertext
     )
@@ -244,13 +293,15 @@ async function open(
  * @param encryptionKey The EncryptionKey object containing the base64-encoded key.
  * @returns A promise that resolves to the base64-encoded ciphertext: exactly base64 of what
  *   encryptBytes() returns for the string's UTF-8 bytes.
- * @throws If the key is not a base64-encoded 32-byte key, or encryption fails.
+ * @throws "Invalid key: …" if the key is malformed; "Invalid data: …" if plaintext is bytes
+ *   (a typed array, ArrayBuffer or Blob: use encryptBytes); otherwise a generic error.
  */
 export async function encrypt(
   plaintext: string,
   encryptionKey: EncryptionKey
 ): Promise<string> {
   const rawKey = keyBytes(encryptionKey)
+  checkText(plaintext)
   return bytesToBase64(await seal(new TextEncoder().encode(plaintext), rawKey))
 }
 
@@ -260,7 +311,8 @@ export async function encrypt(
  *   of what encryptBytes() returned).
  * @param encryptionKey The EncryptionKey object containing the base64-encoded key.
  * @returns A promise that resolves to the decrypted plaintext string.
- * @throws "Invalid key: …" if the key is malformed; "Unsupported format: …" if the input
+ * @throws "Invalid key: …" if the key is malformed; "Invalid data: …" if the input is bytes
+ *   (use decryptBytes); "Unsupported format: …" if the input
  *   isn't a ciphertext this version reads (including data written by 1.x); otherwise a
  *   generic error if it is truncated, tampered with, or was encrypted with a different key.
  */
@@ -269,6 +321,7 @@ export async function decrypt(
   encryptionKey: EncryptionKey
 ): Promise<string> {
   const rawKey = keyBytes(encryptionKey)
+  checkText(ciphertextBase64)
   return new TextDecoder().decode(await open(base64Ciphertext(ciphertextBase64), rawKey))
 }
 
@@ -276,13 +329,13 @@ export async function decrypt(
  * Encrypts bytes using a provided EncryptionKey, without base64: for files, images and
  * archives. A fresh random IV is generated for each encryption.
  * @param data The bytes to encrypt. Any Uint8Array, including a view into a larger buffer
- *   and a Node Buffer; only the view's bytes are encrypted. Don't modify it until the
- *   promise settles: it is read after the key import.
+ *   and a Node Buffer; only the view's bytes are encrypted. Don't modify or transfer it
+ *   until the promise settles: it is read after the key import.
  * @param encryptionKey The EncryptionKey object containing the base64-encoded key.
  * @returns A promise that resolves to header ‖ IV ‖ ciphertext, 33 bytes longer than the
  *   input, in a buffer of exactly that size (so storing it doesn't store anything else).
  * @throws "Invalid key: …" if the key is malformed; "Invalid data: …" if data isn't a
- *   Uint8Array; otherwise a generic error if encryption fails.
+ *   Uint8Array or its buffer is (or becomes) detached; otherwise a generic error.
  */
 export async function encryptBytes(
   data: Uint8Array,
@@ -295,7 +348,7 @@ export async function encryptBytes(
 /**
  * Decrypts bytes returned by encryptBytes() (or base64-decoded from encrypt()).
  * @param data The byte ciphertext. Any Uint8Array, including a view into a larger buffer.
- *   Don't modify it until the promise settles.
+ *   Don't modify or transfer it until the promise settles.
  * @param encryptionKey The EncryptionKey object containing the base64-encoded key.
  * @returns A promise that resolves to the original bytes, in a buffer of exactly that size.
  * @throws "Invalid key: …" if the key is malformed; "Invalid data: …" if data isn't a
