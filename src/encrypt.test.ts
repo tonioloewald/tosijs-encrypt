@@ -4,7 +4,7 @@ import { generateKey, encrypt, decrypt, type EncryptionKey } from './encrypt'
 // Wrong key, tampering and truncation must be indistinguishable (no error oracle).
 const DECRYPT_FAILED = 'Failed to decrypt the message. Check the key.'
 const UNSUPPORTED =
-  "Unsupported format: not a tosijs-encrypt 2.x ciphertext (data written by 1.x can't be read)."
+  "Unsupported format: no tosijs-encrypt header (data written by 1.x has none and can't be read)."
 
 const toBytes = (base64: string) => Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
 const toBase64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes))
@@ -151,6 +151,25 @@ describe('decrypt', () => {
     await expect(decrypt(tampered, key)).rejects.toThrow(DECRYPT_FAILED)
   })
 
+  test('fails the same way when the IV, the body or the length is tampered with', async () => {
+    const key = await generateKey()
+    const bytes = toBytes(await encrypt('a secret long enough to have a body', key))
+    const flip = (at: number) => {
+      const copy = bytes.slice()
+      copy[at]! ^= 1
+      return toBase64(copy)
+    }
+
+    await expect(decrypt(flip(5), key)).rejects.toThrow(DECRYPT_FAILED) // IV
+    await expect(decrypt(flip(20), key)).rejects.toThrow(DECRYPT_FAILED) // body
+    await expect(decrypt(toBase64(Uint8Array.of(...bytes, 0)), key)).rejects.toThrow(
+      DECRYPT_FAILED
+    ) // trailing byte
+    await expect(
+      decrypt(toBase64(Uint8Array.of(...bytes.subarray(0, 5), ...bytes)), key)
+    ).rejects.toThrow(DECRYPT_FAILED) // header duplicated
+  })
+
   test('fails with truncated data', async () => {
     const key = await generateKey()
     const encrypted = await encrypt('secret', key)
@@ -188,6 +207,11 @@ describe('round-trip', () => {
       const decrypted = await decrypt(encrypted, key)
       expect(decrypted).toBe(plainText)
     }
+  })
+
+  test('input is UTF-8: an unpaired surrogate comes back as U+FFFD', async () => {
+    const key = await generateKey()
+    expect(await decrypt(await encrypt('a\uD800b', key), key)).toBe('a\uFFFDb')
   })
 
   test('multiple messages with same key', async () => {
@@ -288,6 +312,17 @@ describe('format', () => {
     await expect(decrypt(v0, key)).rejects.toThrow(UNSUPPORTED)
   })
 
+  test('checks the key before the header: 1.x data under a short key is a key error', async () => {
+    // 1.0.0 data under a caller's 16-byte key (AES-128)
+    const shortKey = { key: 'YZuiQWtm0G4oboFWljTx/w==' }
+    const v0 =
+      'SyVSLCTWF+IozIiiaMaU3zF2qB1RFL5D+qLosY/Gkt/uvM7lHDA9CakT6BJdH9T4MY21crTP6xJnKQ=='
+
+    await expect(decrypt(v0, shortKey)).rejects.toThrow(
+      'Invalid key: expected 32 bytes (AES-256), got 16.'
+    )
+  })
+
   test('refuses input that is empty, not base64, or too short to carry a header', async () => {
     for (const bad of ['', 'not base64!', btoa('TJSE')]) {
       await expect(decrypt(bad, key)).rejects.toThrow(UNSUPPORTED)
@@ -319,7 +354,41 @@ describe('format', () => {
   })
 })
 
+describe('errors', () => {
+  // Only the generic catch-all messages may depend on the key or the plaintext. Every other
+  // error names public structure (key shape, header bytes), so it can't become an oracle.
+  // Adding an error means adding it here, on purpose.
+  test('the set of distinguishable errors is closed', async () => {
+    const source = await Bun.file(new URL('./encrypt.ts', import.meta.url)).text()
+    const errors = [...source.matchAll(/new Error\(\s*([^\n]*)/g)].map((m) =>
+      m[1]!.replace(/^[`'"]/, '').slice(0, 30)
+    )
+    expect(errors.length).toBeGreaterThan(0)
+    expect(errors.sort()).toEqual(
+      [
+        // key shape (public)
+        'Invalid key: expected { key: s',
+        'Invalid key: not valid base64.',
+        'Invalid key: expected ${KEY_BY',
+        // header (public)
+        'UNSUPPORTED_FORMAT)',
+        'UNSUPPORTED_FORMAT)',
+        'Unsupported format: version ${',
+        // catch-alls: everything that depends on the key or the content
+        'Failed to generate cryptograph',
+        'Failed to encrypt the message.',
+        'Failed to decrypt the message.',
+      ].sort()
+    )
+  })
+})
+
 describe('module', () => {
+  test('exports exactly the documented API', async () => {
+    const mod = await import('../index.js')
+    expect(Object.keys(mod).sort()).toEqual(['decrypt', 'encrypt', 'generateKey'])
+  })
+
   test('importing it has no side effects (no crypto calls, no console output)', async () => {
     const generate = spyOn(crypto.subtle, 'generateKey')
     const warn = spyOn(console, 'warn')
@@ -338,8 +407,15 @@ describe('module', () => {
 describe('package', () => {
   test('stays zero-dependency', async () => {
     const pkg = await Bun.file(new URL('../package.json', import.meta.url)).json()
-    expect(pkg.dependencies ?? {}).toEqual({})
-    expect(pkg.peerDependencies ?? {}).toEqual({})
+    for (const field of [
+      'dependencies',
+      'peerDependencies',
+      'optionalDependencies',
+      'bundleDependencies',
+      'bundledDependencies',
+    ]) {
+      expect(pkg[field] ?? {}).toEqual({})
+    }
   })
 
   test('the README usage example runs as written', async () => {

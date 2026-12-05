@@ -67,11 +67,15 @@ const encrypted = await encrypt('secret message', key)
 
 Decrypts a ciphertext returned by `encrypt`. It throws:
 
-- `Invalid key: …` for a malformed key.
-- `Unsupported format: …` for input that isn't a ciphertext this version reads, including
-  data written by 1.x (see Upgrading).
-- A generic error if the ciphertext was tampered with, truncated, or encrypted with a
-  different key. These cases are deliberately indistinguishable.
+- `Invalid key: …` for a malformed key. The key is checked first, so this wins even when
+  the ciphertext is also unreadable.
+- `Unsupported format: …` when the input has no tosijs-encrypt header (including all data
+  written by 1.x) or names a format version this release doesn't read (see Upgrading).
+- A generic error if the ciphertext's IV or body was tampered with or truncated, or it was
+  encrypted with a different key. These cases are deliberately indistinguishable.
+
+The header is public, so naming a header problem reveals nothing about the key or content.
+Plaintext is UTF-8: an unpaired surrogate in the input string comes back as U+FFFD.
 
 ```typescript
 const decrypted = await decrypt(encrypted, key)
@@ -92,16 +96,38 @@ interface EncryptionKey {
 ## Upgrading to 2.0
 
 2.0 changes the ciphertext format, and **can't decrypt data written by 1.x**. `decrypt` refuses
-it with `Unsupported format: …` (not the generic error), so a cache can treat that as a miss.
-If you hold 1.x ciphertexts you need to keep, decrypt them with 1.x and re-encrypt them with
-2.0 before upgrading.
+it with `Unsupported format: …` (not the generic error), so a cache can treat that as a miss
+and refetch.
+
+Data you need to keep must be re-encrypted. Install 1.x alongside 2.0 under an alias,
+re-encrypt each record, then remove the alias:
+
+```bash
+npm install tosijs-encrypt@^2 tosijs-encrypt-v1@npm:tosijs-encrypt@^1.1.0
+```
+
+```typescript
+import { encrypt } from 'tosijs-encrypt'
+import { decrypt as decryptV1 } from 'tosijs-encrypt-v1'
+
+const migrated = await encrypt(await decryptV1(oldCiphertext, key), key)
+```
+
+1.x data under a 16- or 24-byte key needs a new key as well: 2.0 accepts only 32-byte keys, and
+`decrypt` rejects a short key with `Invalid key: …` before it looks at the data. Decrypt with
+the old key and encrypt with one from `generateKey()`.
+
+**Mixed versions.** 1.x reports 2.0 data as the generic `Failed to decrypt the message. Check
+the key.`, not as a format error. If 1.x and 2.0 clients share a store (browser tabs open
+across a deploy, a rollback, several services), keep them apart. Either name the store by major
+version, or have 1.x code skip entries that start with `VEpTRQ` (every 2.0 ciphertext does).
+Otherwise each side keeps treating the other's entries as misses until the old clients are gone.
 
 Also in 2.0:
 
 - `decrypt` accepts only 32-byte keys. Keys from `generateKey()` always were.
 - Node.js 22+ is required (Node 20 is end-of-life).
 
-1.x and 2.0 can't read each other's ciphertexts, so don't run them side by side on shared data.
 See the [CHANGELOG](https://github.com/tonioloewald/tosijs-encrypt/blob/main/CHANGELOG.md).
 
 ## Ciphertext format
@@ -119,7 +145,7 @@ with no header (version 0).
 
 - **AES-256-GCM** provides both confidentiality and authenticity (authenticated encryption)
 - **AES-256 only** - keys must decode to exactly 32 bytes; 16- and 24-byte keys (AES-128/192) are rejected rather than silently accepted
-- **Unique IV per message** - Each `encrypt()` call generates a fresh 12-byte IV, making it safe to encrypt multiple messages with the same key
+- **Unique IV per message** - Each `encrypt()` call generates a fresh random 12-byte IV, making it safe to encrypt many messages with the same key: up to about 2^32 per key (NIST SP 800-38D §8.3); rotate keys well before that
 - **IV is not secret** - It's stored in the ciphertext and extracted automatically during decryption
 - **Versioned, authenticated header** - The format version is covered by the GCM tag
 - **Store keys securely** - Never expose keys in client-side code or version control

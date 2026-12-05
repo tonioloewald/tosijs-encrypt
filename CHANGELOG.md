@@ -11,13 +11,18 @@ All notable changes to this project are documented here. The format follows
 - **New ciphertext format; 2.0 can't decrypt data written by 1.x.** Output is now
   `base64("TJSE" ‖ version ‖ IV ‖ ciphertext ‖ tag)`. The 5-byte header (magic plus format
   version 1) lets future formats be told apart, and it is authenticated as AES-GCM associated
-  data, so it can't be stripped or swapped. 1.x data (unversioned, version 0) is recognised and
-  refused with `Unsupported format: not a tosijs-encrypt 2.x ciphertext (data written by 1.x
-  can't be read).`, distinct from the generic decrypt error. For a cache this is a miss: refetch
-  and re-encrypt. Data you need to keep must be decrypted with 1.x and re-encrypted with 2.0
-  before upgrading. 1.x can't read 2.0 output either, so don't mix versions on shared data.
+  data, so it can't be stripped or swapped. Input without the header, which includes all 1.x
+  data (unversioned, version 0), is refused with `Unsupported format: no tosijs-encrypt header
+  (data written by 1.x has none and can't be read).`, distinct from the generic decrypt error.
+  For a cache this is a miss: refetch and re-encrypt. To keep data, re-encrypt it with 1.x
+  installed alongside under an npm alias (recipe in the README, "Upgrading to 2.0").
+- **1.x reports 2.0 data as the generic `Failed to decrypt the message. Check the key.`** Keep
+  1.x and 2.0 clients off a shared store, for example by naming it per major version, or by
+  having 1.x skip entries that start with `VEpTRQ`.
 - **`decrypt` accepts only 32-byte (AES-256) keys.** 1.1's read path for 16/24-byte keys is
-  gone along with the 1.x format. Keys from `generateKey()` are unaffected.
+  gone along with the 1.x format. The key is checked before the data, so 1.x data under such a
+  key gets `Invalid key: …` rather than `Unsupported format`. Keys from `generateKey()` are
+  unaffected.
 - **Node.js 22+** (`engines`). Node 20 reached end-of-life on 2026-04-30.
 
 ### Added
@@ -36,13 +41,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Large payloads encode to base64 13–16x faster (chunked instead of per byte; same output).
+  Encrypting 50 MB spent 0.5 s (Bun) to 1.5 s (Node) building the base64 string.
 - Publishing uses the current shared workflow (actions pinned to their Node 24 releases), and a
   CI workflow runs the tests, typecheck and build on every push, plus a smoke test of the built
   package on Node 22 and 24.
 
-The generic error still covers tampering, truncation and a wrong key alike. The API and the
-`EncryptionKey` shape are unchanged. Tests pin a real 2.0.0 ciphertext and the 1.x refusal.
-Size: `dist/index.js` 1174 B gzipped (1.1.0: 942 B).
+The generic error still covers a wrong key and any tampering with or truncation of the IV or
+body (the header is public and checked first). The API and the `EncryptionKey` shape are
+unchanged. Tests pin a real 2.0.0 ciphertext, the 1.x refusal, the exported names and the
+closed set of distinguishable errors. Size: `dist/index.js` 1238 B gzipped (1.1.0: 942 B).
 
 ## [1.1.0]
 
@@ -84,5 +92,6 @@ Size: `dist/index.js` 942 B gzipped (1.0.0: 940 B).
 - Initial release: `generateKey`, `encrypt`, `decrypt` with AES-256-GCM and a fresh 12-byte IV
   per message.
 
+[2.0.0]: https://github.com/tonioloewald/tosijs-encrypt/compare/v1.1.0...v2.0.0
 [1.1.0]: https://github.com/tonioloewald/tosijs-encrypt/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/tonioloewald/tosijs-encrypt/releases/tag/v1.0.0

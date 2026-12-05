@@ -5,10 +5,10 @@
 ## API
 
 - `generateKey(): Promise<EncryptionKey>`: a new random 32-byte key, returned as `{ key: string }` (base64). Serializable; store it securely.
-- `encrypt(plaintext: string, key: EncryptionKey): Promise<string>`: returns base64("TJSE" ‖ version byte 0x01 ‖ 12-byte IV ‖ ciphertext + GCM tag); the output always starts with "VEpTRQ". The 5-byte header is authenticated as AES-GCM associated data. A fresh IV per call, so one key can encrypt many messages.
+- `encrypt(plaintext: string, key: EncryptionKey): Promise<string>`: returns base64("TJSE" ‖ version byte 0x01 ‖ 12-byte IV ‖ ciphertext + GCM tag); the output always starts with "VEpTRQ". The 5-byte header is authenticated as AES-GCM associated data. A fresh random IV per call, so one key can encrypt many messages (up to about 2^32; rotate before that). Plaintext is UTF-8; unpaired surrogates become U+FFFD.
 - `decrypt(ciphertext: string, key: EncryptionKey): Promise<string>`: the original plaintext.
-- Errors: `Invalid key: …` when the key isn't a `{ key: string }` holding base64 that decodes to exactly 32 bytes; `Unsupported format: …` from `decrypt` when the input isn't a format-version-1 ciphertext (including any data written by 1.x); otherwise a generic `Failed to …` message (tampering, truncation and a wrong key all look the same, by design).
-- 2.0 can't decrypt 1.x ciphertexts (unversioned `base64(IV ‖ ciphertext)`). Re-encrypt such data before upgrading, or treat the error as a cache miss.
+- Errors: `Invalid key: …` when the key isn't a `{ key: string }` holding base64 that decodes to exactly 32 bytes; `Unsupported format: …` from `decrypt` when the input has no tosijs-encrypt header (including any data written by 1.x) or names another format version; the key is checked first; otherwise a generic `Failed to …` message (tampering, truncation and a wrong key all look the same, by design).
+- 2.0 can't decrypt 1.x ciphertexts (unversioned `base64(IV ‖ ciphertext)`). Treat the error as a cache miss, or migrate: install `tosijs-encrypt-v1@npm:tosijs-encrypt@^1.1.0` alongside and `encrypt(await decryptV1(old, key), key)` per record (README "Upgrading to 2.0"). 1.x reports 2.0 data as the generic decrypt error, so keep 1.x and 2.0 clients off a shared store.
 - `CryptoKey` is a deprecated alias of `EncryptionKey`.
 
 ## Notes
