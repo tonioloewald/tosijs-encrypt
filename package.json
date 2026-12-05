@@ -1,23 +1,24 @@
 {
   "name": "tosijs-encrypt",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "A simple, zero-dependency library for generating keys, encrypting, and decrypting strings using the Web Crypto API",
   "author": "Tonio Loewald",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
     }
   },
   "files": [
     "dist",
     "CHANGELOG.md",
-    "llms.txt"
+    "llms.txt",
+    "LICENSE-CONTENT"
   ],
   "keywords": [
     "encryption",
@@ -45,6 +46,7 @@
   "scripts": {
     "build": "rm -rf dist && bun build index.ts --outdir=dist && tsc -p tsconfig.build.json && bun bin/sizes.ts",
     "typecheck": "tsc --noEmit",
+    "typecheck:consumer": "tsc -p test/nodenext/tsconfig.json",
     "test": "bun test",
     "prepublishOnly": "bun test && bun run build",
     "latest": "rm -rf node_modules && bun install"
