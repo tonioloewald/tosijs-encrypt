@@ -26,6 +26,14 @@ All notable changes to this project are documented here. The format follows
   `Unsupported format: version N (this tosijs-encrypt reads version 1).` Empty, non-base64 or
   header-less input gets the 1.x message above.
 
+### Fixed
+
+- **Types resolve under `moduleResolution: "node16"` / `"nodenext"`** (GitHub #1). 1.x's
+  `dist/index.d.ts` re-exported `./src/encrypt` without a file extension, so those consumers
+  got `TS2305: Module '"tosijs-encrypt"' has no exported member …` for every export. The
+  re-export now names `./src/encrypt.js`, `exports` lists `types` first, and CI type-checks a
+  `nodenext` consumer against the built package.
+
 ### Changed
 
 - Publishing uses the current shared workflow (actions pinned to their Node 24 releases), and a

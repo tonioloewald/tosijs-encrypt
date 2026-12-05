@@ -1,1 +1,1 @@
-export * from './src/encrypt'
+export * from './src/encrypt.js'

@@ -10,8 +10,8 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
     }
   },
   "files": [
@@ -45,6 +45,7 @@
   "scripts": {
     "build": "rm -rf dist && bun build index.ts --outdir=dist && tsc -p tsconfig.build.json && bun bin/sizes.ts",
     "typecheck": "tsc --noEmit",
+    "typecheck:consumer": "tsc -p test/nodenext/tsconfig.json",
     "test": "bun test",
     "prepublishOnly": "bun test && bun run build",
     "latest": "rm -rf node_modules && bun install"

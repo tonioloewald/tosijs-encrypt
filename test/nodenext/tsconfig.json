@@ -1,0 +1,15 @@
+{
+  // A consumer on Node's ESM resolution (GitHub #1): type-checks the BUILT dist/*.d.ts through
+  // the package's own exports (self-reference), so run it after `bun run build`.
+  "compilerOptions": {
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "target": "ESNext",
+    "lib": ["ESNext", "DOM"],
+    "types": [],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": false
+  },
+  "files": ["consumer.mts"]
+}

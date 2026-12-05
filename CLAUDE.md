@@ -9,6 +9,7 @@ Use Bun for everything (not node/npm/npx/jest/vitest/esbuild — see `.cursor/ru
 - `bun install` — install deps (`bun run latest` does a clean reinstall)
 - `bun test` — run all tests
 - `bun test src/encrypt.test.ts` / `bun test -t "pattern"` — run one file / tests matching a name
+- `bun run typecheck:consumer` — after a build, type-checks `dist/*.d.ts` as a `moduleResolution: "nodenext"` consumer would (`test/nodenext/`). Relative specifiers in `index.ts` need a `.js` extension for this, or emitted types break for those consumers (GitHub #1)
 - `bun run typecheck` — `tsc --noEmit` (TypeScript 7, strict incl. `noUncheckedIndexedAccess`; `lib` includes `DOM` for Web Crypto/`atob`/`TextEncoder`, `types: ["bun"]` for tests)
 - `bun run build` — wipes `dist/`, bundles `index.ts` with `bun build`, emits `.d.ts` via `tsc -p tsconfig.build.json`, then prints the gzipped size delta against `dist-sizes.json` (`bin/sizes.ts`; re-record with `bun bin/sizes.ts --record` when cutting a tag)
 
