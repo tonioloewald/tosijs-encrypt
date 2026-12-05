@@ -1,6 +1,6 @@
 {
   "name": "tosijs-encrypt",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "A simple, zero-dependency library for generating keys, encrypting, and decrypting strings using the Web Crypto API",
   "author": "Tonio Loewald",
   "license": "Apache-2.0",
