@@ -1,14 +1,14 @@
 # tosijs-encrypt
 
-> Zero-dependency AES-256-GCM string encryption for browsers (secure contexts), Node.js 20+ and Bun, using only the Web Crypto API.
+> Zero-dependency AES-256-GCM string encryption for browsers (secure contexts), Node.js 22+ and Bun, using only the Web Crypto API.
 
 ## API
 
 - `generateKey(): Promise<EncryptionKey>`: a new random 32-byte key, returned as `{ key: string }` (base64). Serializable; store it securely.
-- `encrypt(plaintext: string, key: EncryptionKey): Promise<string>`: returns base64(12-byte IV ‖ ciphertext + GCM tag). A fresh IV per call, so one key can encrypt many messages.
+- `encrypt(plaintext: string, key: EncryptionKey): Promise<string>`: returns base64("TJSE" ‖ version byte 0x01 ‖ 12-byte IV ‖ ciphertext + GCM tag); the output always starts with "VEpTRQ". The 5-byte header is authenticated as AES-GCM associated data. A fresh IV per call, so one key can encrypt many messages.
 - `decrypt(ciphertext: string, key: EncryptionKey): Promise<string>`: the original plaintext.
-- Errors: `Invalid key: …` when the key isn't a `{ key: string }` holding base64 that decodes to exactly 32 bytes; otherwise a generic `Failed to …` message (tampering, truncation and a wrong key all look the same, by design).
-- `decrypt` also accepts 16/24-byte keys so data written by 1.0.0 under them stays readable (deprecated; 32 bytes only in 2.0.0). `encrypt` never does.
+- Errors: `Invalid key: …` when the key isn't a `{ key: string }` holding base64 that decodes to exactly 32 bytes; `Unsupported format: …` from `decrypt` when the input isn't a format-version-1 ciphertext (including any data written by 1.x); otherwise a generic `Failed to …` message (tampering, truncation and a wrong key all look the same, by design).
+- 2.0 can't decrypt 1.x ciphertexts (unversioned `base64(IV ‖ ciphertext)`). Re-encrypt such data before upgrading, or treat the error as a cache miss.
 - `CryptoKey` is a deprecated alias of `EncryptionKey`.
 
 ## Notes

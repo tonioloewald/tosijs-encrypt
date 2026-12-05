@@ -4,6 +4,38 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [2.0.0]
+
+### Breaking
+
+- **New ciphertext format; 2.0 can't decrypt data written by 1.x.** Output is now
+  `base64("TJSE" ‖ version ‖ IV ‖ ciphertext ‖ tag)`. The 5-byte header (magic plus format
+  version 1) lets future formats be told apart, and it is authenticated as AES-GCM associated
+  data, so it can't be stripped or swapped. 1.x data (unversioned, version 0) is recognised and
+  refused with `Unsupported format: not a tosijs-encrypt 2.x ciphertext (data written by 1.x
+  can't be read).`, distinct from the generic decrypt error. For a cache this is a miss: refetch
+  and re-encrypt. Data you need to keep must be decrypted with 1.x and re-encrypted with 2.0
+  before upgrading. 1.x can't read 2.0 output either, so don't mix versions on shared data.
+- **`decrypt` accepts only 32-byte (AES-256) keys.** 1.1's read path for 16/24-byte keys is
+  gone along with the 1.x format. Keys from `generateKey()` are unaffected.
+- **Node.js 22+** (`engines`). Node 20 reached end-of-life on 2026-04-30.
+
+### Added
+
+- `decrypt` names a format version it doesn't read:
+  `Unsupported format: version N (this tosijs-encrypt reads version 1).` Empty, non-base64 or
+  header-less input gets the 1.x message above.
+
+### Changed
+
+- Publishing uses the current shared workflow (actions pinned to their Node 24 releases), and a
+  CI workflow runs the tests, typecheck and build on every push, plus a smoke test of the built
+  package on Node 22 and 24.
+
+The generic error still covers tampering, truncation and a wrong key alike. The API and the
+`EncryptionKey` shape are unchanged. Tests pin a real 2.0.0 ciphertext and the 1.x refusal.
+Size: `dist/index.js` 1174 B gzipped (1.1.0: 942 B).
+
 ## [1.1.0]
 
 ### Changed

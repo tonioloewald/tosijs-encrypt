@@ -17,7 +17,7 @@ A simple, zero-dependency library for generating keys, encrypting, and decryptin
 
 - Modern browser with [SubtleCrypto support](https://caniuse.com/?search=SubtleCrypto) (all major browsers)
 - **HTTPS context required** - The Web Crypto API is only available in secure contexts
-- Node.js 20+ or Bun (with built-in Web Crypto support)
+- Node.js 22+ or Bun (with built-in Web Crypto support)
 
 ## Installation
 
@@ -60,14 +60,18 @@ Throws `Invalid key: …` if the key isn't base64 that decodes to exactly 32 byt
 
 ```typescript
 const encrypted = await encrypt('secret message', key)
-// Returns base64-encoded (IV + ciphertext)
+// Returns base64(header + IV + ciphertext); always starts with "VEpTRQ"
 ```
 
 ### `decrypt(ciphertext: string, key: EncryptionKey): Promise<string>`
 
-Decrypts a base64-encoded ciphertext string. Throws `Invalid key: …` for a malformed key, and a
-generic error if the ciphertext was tampered with, truncated, or encrypted with a different key.
-It also accepts the 16- and 24-byte keys 1.0.0 allowed (see Upgrading).
+Decrypts a ciphertext returned by `encrypt`. It throws:
+
+- `Invalid key: …` for a malformed key.
+- `Unsupported format: …` for input that isn't a ciphertext this version reads, including
+  data written by 1.x (see Upgrading).
+- A generic error if the ciphertext was tampered with, truncated, or encrypted with a
+  different key. These cases are deliberately indistinguishable.
 
 ```typescript
 const decrypted = await decrypt(encrypted, key)
@@ -85,20 +89,39 @@ interface EncryptionKey {
 }
 ```
 
-## Upgrading from 1.0.0
+## Upgrading to 2.0
 
-Nothing changes if your keys came from `generateKey()`. If you supplied your own 16- or 24-byte
-(AES-128/192) key, `encrypt` now rejects it, but `decrypt` still reads your existing data.
-Decrypt it and re-encrypt under a `generateKey()` key before 2.0.0, which will only accept
-32-byte keys. Node.js 20+ is now required. See the
-[CHANGELOG](https://github.com/tonioloewald/tosijs-encrypt/blob/main/CHANGELOG.md).
+2.0 changes the ciphertext format, and **can't decrypt data written by 1.x**. `decrypt` refuses
+it with `Unsupported format: …` (not the generic error), so a cache can treat that as a miss.
+If you hold 1.x ciphertexts you need to keep, decrypt them with 1.x and re-encrypt them with
+2.0 before upgrading.
+
+Also in 2.0:
+
+- `decrypt` accepts only 32-byte keys. Keys from `generateKey()` always were.
+- Node.js 22+ is required (Node 20 is end-of-life).
+
+1.x and 2.0 can't read each other's ciphertexts, so don't run them side by side on shared data.
+See the [CHANGELOG](https://github.com/tonioloewald/tosijs-encrypt/blob/main/CHANGELOG.md).
+
+## Ciphertext format
+
+```
+base64( "TJSE" ‖ version (1 byte) ‖ IV (12 bytes) ‖ AES-GCM ciphertext ‖ tag (16 bytes) )
+```
+
+The 5-byte header names the format, so a future algorithm or layout can be told apart from
+this one. It is authenticated as AES-GCM associated data, so it can't be stripped or changed
+without decryption failing. 2.0 writes and reads version 1. 1.x wrote `base64(IV ‖ ciphertext)`
+with no header (version 0).
 
 ## Security
 
 - **AES-256-GCM** provides both confidentiality and authenticity (authenticated encryption)
-- **AES-256 only** - `encrypt` requires a key that decodes to exactly 32 bytes; 16- and 24-byte keys (AES-128/192) are rejected rather than silently accepted (`decrypt` still reads data 1.0.0 wrote with them, until 2.0.0)
+- **AES-256 only** - keys must decode to exactly 32 bytes; 16- and 24-byte keys (AES-128/192) are rejected rather than silently accepted
 - **Unique IV per message** - Each `encrypt()` call generates a fresh 12-byte IV, making it safe to encrypt multiple messages with the same key
-- **IV is not secret** - It's prepended to the ciphertext and extracted automatically during decryption
+- **IV is not secret** - It's stored in the ciphertext and extracted automatically during decryption
+- **Versioned, authenticated header** - The format version is covered by the GCM tag
 - **Store keys securely** - Never expose keys in client-side code or version control
 - **HTTPS required** - The Web Crypto API only works in secure contexts
 
