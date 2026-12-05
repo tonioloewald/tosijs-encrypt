@@ -67,6 +67,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read # reads the CI runs on the commit being published; nothing else
     outputs:
       name: ${{ steps.meta.outputs.name }}
       version: ${{ steps.meta.outputs.version }}
@@ -77,7 +80,7 @@ jobs:
       TAG: ${{ inputs.tag }}
     steps:
       - name: Check out the tag
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.dry_run && inputs.tag || format('refs/tags/{0}', inputs.tag) }}
           # Full history and tags: release-doctor reads both (tag/publish reconciliation, release
@@ -86,7 +89,7 @@ jobs:
 
       # release-doctor lives in the shared practices repo (public).
       - name: Check out tosijs-coding-practices
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: tonioloewald/tosijs-coding-practices
           ref: ${{ env.PRACTICES_REF }}
@@ -99,9 +102,10 @@ jobs:
           # the version releases are built with locally.
           bun-version-file: .bun-version
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22.x'
+          package-manager-cache: false
 
       - name: Tag, version and dist-tag
         id: meta
@@ -207,7 +211,7 @@ jobs:
       # checks them against the hash this Pack step recorded, which no later step can rewrite.
       - name: Hand the tarball to the stage job
         if: ${{ !inputs.verify_only && !inputs.dry_run }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-tarball
           path: ${{ steps.pack.outputs.tarball }}
@@ -235,6 +239,42 @@ jobs:
         env:
           DRY_RUN: ${{ inputs.dry_run }}
         run: bun .practices/tools/attest.ts --verify-shipped "${{ steps.pack.outputs.tarball }}"
+
+      # An attestation stands in for the lanes CI can't run; it doesn't overrule a CI run that
+      # failed on this very commit. tjs-lang 91877dc2 was red in CI (green locally only through
+      # a bunfig preload) while a local attestation could have covered it (practices #4636).
+      # Refuses on a failed push run; warns when CI is still running or never ran here.
+      - name: CI on this commit is not red
+        if: ${{ !inputs.verify_only }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          SHA=$(git rev-parse HEAD)
+          RUNS=$(gh api "repos/$REPO/actions/runs?head_sha=$SHA&event=push&per_page=100" --jq '
+            [.workflow_runs[] | select(.path != ".github/workflows/publish.yml")]
+            | group_by(.workflow_id) | map(sort_by(.created_at) | last) | .[]
+            | [.name, .status, (.conclusion // ""), .html_url] | @tsv')
+          if [ -z "$RUNS" ]; then
+            echo "::warning::no push-triggered CI run on $SHA: nothing here vouches for it but the attestation"
+            exit 0
+          fi
+          RED=0
+          while IFS=$'\t' read -r NAME STATUS CONCLUSION URL; do
+            if [ "$STATUS" != "completed" ]; then
+              echo "::warning::$NAME is still $STATUS on $SHA: $URL"
+            elif [ "$CONCLUSION" = "failure" ] || [ "$CONCLUSION" = "timed_out" ]; then
+              echo "::error::$NAME failed on $SHA: $URL"
+              RED=1
+            else
+              echo "$NAME: $CONCLUSION"
+            fi
+          done <<< "$RUNS"
+          if [ "$RED" = 1 ]; then
+            echo "::error::CI is red on the commit being published. Fix it and tag a new version; an attestation doesn't overrule it"
+            exit 1
+          fi
 
       # What an adopter's install exercises, against the exact bytes about to ship. Uses the
       # repo's own `test-consumer` if it has one (it must print the tarball path), else a
@@ -296,9 +336,12 @@ jobs:
       # outputs, so this is the packed bytes' identity even if something after Pack tampered.
       PACKED_INTEGRITY: ${{ needs.build.outputs.integrity }}
     steps:
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22.x' # trusted publishing needs 22.14+
+          # setup-node v5+ caches by default; a cache restored into the job holding the publish
+          # credential is a poisoning path.
+          package-manager-cache: false
           registry-url: 'https://registry.npmjs.org'
 
       # `npm stage` needs npm 11.15.0+, newer than the runner's bundled npm. Pinned EXACTLY:
@@ -309,7 +352,7 @@ jobs:
           npm --version
 
       - name: Receive the tarball
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: package-tarball
           path: ${{ runner.temp }}/stage
@@ -464,12 +507,12 @@ jobs:
       # The repo too: the smoke test reads its package.json and runs its own `test-consumer`
       # script when it has one. Safe here: this job holds no credential.
       - name: Check out the tag
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ format('refs/tags/{0}', inputs.tag) }}
 
       - name: Check out tosijs-coding-practices
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: tonioloewald/tosijs-coding-practices
           ref: ${{ env.PRACTICES_REF }}
@@ -479,9 +522,10 @@ jobs:
         with:
           bun-version-file: .bun-version
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22.x'
+          package-manager-cache: false
 
       - name: Install
         run: bun install --frozen-lockfile
