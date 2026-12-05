@@ -2,7 +2,7 @@
 
 A simple, zero-dependency library for generating keys, encrypting, and decrypting strings using the Web Crypto API.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 ## Features
 
@@ -164,6 +164,8 @@ Hybrid post-quantum key sharing (X-Wing) is being considered for a future versio
 - [Browser support for SubtleCrypto](https://caniuse.com/?search=SubtleCrypto)
 - [Comparing Quantum-Resistant Cryptographic Algorithms](https://dl.acm.org/doi/10.1145/3745812.3745888)
 
-## License
+## Licence
 
-MIT
+Code is [Apache-2.0](LICENSE). Documentation and other content, including the code samples in
+the docs, are [CC0 1.0](LICENSE-CONTENT): public domain, no attribution needed. What you make
+with it is yours. Versions 1.0.0, 1.1.0 and 2.0.0 were released under the MIT licence and remain so.

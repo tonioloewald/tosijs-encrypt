@@ -35,6 +35,7 @@ Key design points:
 
 Snowfox uses this library in production to encrypt clients' cached data in IndexedDB. Datasets are huge, so caching is aggressive. Each key is generated as needed (`generateKey()`), stored only in the cloud, never persisted on the device, and fetched only after the user authenticates. So:
 - Any change to key handling or the ciphertext format must keep existing caches readable, or degrade cleanly. For a cache, a failed decrypt can be treated as a miss and refetched, which is why format changes are low-risk there (2.0.0 relied on this), but say so in the CHANGELOG.
+- Owner, 2026-12-05 (not confirmed against the code): Snowfox probably treats *any* `decrypt` rejection as a cache miss, so 2.0's `Unsupported format` needs no handler change. Confirm before Snowfox moves to 2.x, and keep 1.x and 2.x clients off a shared store during the switch (README "Mixed versions").
 - Throughput matters (large payloads): keep encrypt/decrypt linear, and don't add per-call work beyond the key import.
 - The key only ever travels over TLS. For this flow the post-quantum exposure is the TLS key exchange, not this library. Hybrid key sharing (#3617) is for consumers that wrap keys or pass them between parties.
 - Dependencies: zero is the default. `@noble/post-quantum` for hybrid key sharing (board #3617) is an owner-approved exception, to be removed when native X-Wing is available everywhere.
@@ -47,5 +48,6 @@ This repo follows the shared practices in `../tosijs-coding-practices` (start at
 - Review reports live in `reviews/` (repo root). Run `/pre-release-review` before tagging.
 - Every release gets a `CHANGELOG.md` entry; `llms.txt` (hand-authored) changes whenever the API does.
 - Publishing goes through the shared OIDC workflow (`.github/workflows/publish.yml`, an unchanged copy of the practices template; don't edit it locally). Run `bun ../tosijs-coding-practices/tools/release-doctor.ts` before any release.
+- Licence: code Apache-2.0, content CC0 (`LICENSE`, `LICENSE-CONTENT`; practices/licensing.md). 1.0.0, 1.1.0 and 2.0.0 shipped MIT.
 - Not applicable: Prettier never touches markdown — this repo has no Prettier config or dependency.
 - Not applicable: hand features and fixes over as a test checklist — a library with no doc site, dev server or page a person can open. Hand changes over as CHANGELOG entries and tests.

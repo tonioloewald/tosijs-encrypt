@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **Licence: Apache-2.0 from this version; earlier versions remain MIT** (1.0.0, 1.1.0 and
+  2.0.0). Documentation and other content are CC0 1.0 (`LICENSE-CONTENT`, now in the package).
+  Apache-2.0 adds an explicit patent grant; the code is otherwise as permissive as before.
+
 ## [2.0.0]
 
 ### Breaking
@@ -92,6 +100,7 @@ Size: `dist/index.js` 942 B gzipped (1.0.0: 940 B).
 - Initial release: `generateKey`, `encrypt`, `decrypt` with AES-256-GCM and a fresh 12-byte IV
   per message.
 
+[Unreleased]: https://github.com/tonioloewald/tosijs-encrypt/compare/v2.0.0...HEAD
 [2.0.0]: https://github.com/tonioloewald/tosijs-encrypt/compare/v1.1.0...v2.0.0
 [1.1.0]: https://github.com/tonioloewald/tosijs-encrypt/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/tonioloewald/tosijs-encrypt/releases/tag/v1.0.0

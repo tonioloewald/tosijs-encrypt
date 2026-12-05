@@ -3,7 +3,7 @@
   "version": "2.0.0",
   "description": "A simple, zero-dependency library for generating keys, encrypting, and decrypting strings using the Web Crypto API",
   "author": "Tonio Loewald",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",
@@ -17,7 +17,8 @@
   "files": [
     "dist",
     "CHANGELOG.md",
-    "llms.txt"
+    "llms.txt",
+    "LICENSE-CONTENT"
   ],
   "keywords": [
     "encryption",
