@@ -60,6 +60,27 @@ body (the header is public and checked first). The API and the `EncryptionKey` s
 unchanged. Tests pin a real 2.0.0 ciphertext, the 1.x refusal, the exported names and the
 closed set of distinguishable errors. Size: `dist/index.js` 1238 B gzipped (1.1.0: 942 B).
 
+## [1.1.1]
+
+Branch `release/1.x`. Tagged; publishing waits on a maintenance dist-tag in the shared
+workflow (practices #4833), so that `latest` stays on 2.x.
+
+A maintenance release on the 1.x line, for consumers not ready for 2.0's format change.
+
+### Fixed
+
+- **Types resolve under `moduleResolution: "node16"` / `"nodenext"`** (GitHub #1).
+  `dist/index.d.ts` re-exported `./src/encrypt` without a file extension, so those consumers
+  got `TS2305: Module '"tosijs-encrypt"' has no exported member …` for every export. The
+  re-export now names `./src/encrypt.js` and `exports` lists `types` first. Same fix as 2.0.0.
+
+### Changed
+
+- **Licence: Apache-2.0 from this version; earlier versions remain MIT** (1.0.0, 1.1.0 and
+  2.0.0). Documentation and other content are CC0 1.0 (`LICENSE-CONTENT`, now in the package).
+
+The ciphertext format, key handling and runtime code are unchanged from 1.1.0.
+
 ## [1.1.0]
 
 ### Changed
@@ -102,5 +123,6 @@ Size: `dist/index.js` 942 B gzipped (1.0.0: 940 B).
 
 [Unreleased]: https://github.com/tonioloewald/tosijs-encrypt/compare/v2.0.0...HEAD
 [2.0.0]: https://github.com/tonioloewald/tosijs-encrypt/compare/v1.1.0...v2.0.0
+[1.1.1]: https://github.com/tonioloewald/tosijs-encrypt/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/tonioloewald/tosijs-encrypt/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/tonioloewald/tosijs-encrypt/releases/tag/v1.0.0
